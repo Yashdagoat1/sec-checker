@@ -1,0 +1,80 @@
+name: SecChecker CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install C/C++ compilers and cppcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc g++ cppcheck
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run pytest suite (SQLi, Vuln, C/C++ Syntax & ASan/UBSan Runtime)
+        run: pytest -v
+
+      - name: Run Bandit SAST on app source
+        run: bandit -r app/ -ll
+
+  build-scan-deploy:
+    needs: test-and-scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t sec-checker:${{ github.sha }} .
+
+      - name: Scan Docker image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: sec-checker:${{ github.sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+      - name: Push image to Docker Hub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != ''
+        run: |
+          echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
+          docker tag sec-checker:${{ github.sha }} ${{ secrets.DOCKERHUB_USERNAME }}/sec-checker:latest
+          docker push ${{ secrets.DOCKERHUB_USERNAME }}/sec-checker:latest
+
+      - name: Deploy container to AWS EC2 Free Tier
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.EC2_HOST != '' && secrets.EC2_SSH_KEY != ''
+        uses: appleboy/ssh-action@v1.1.0
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER || 'ubuntu' }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/sec-checker:latest
+            docker rm -f sec-checker || true
+            docker run -d \
+              --name sec-checker \
+              --restart unless-stopped \
+              --cap-drop=ALL \
+              --security-opt=no-new-privileges:true \
+              --pids-limit=64 \
+              --memory=700m \
+              -p 80:8000 \
+              ${{ secrets.DOCKERHUB_USERNAME }}/sec-checker:latest

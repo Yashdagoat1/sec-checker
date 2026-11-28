@@ -1,0 +1,145 @@
+\documentclass[journal]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage{listings}
+\usepackage{xcolor}
+
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  breaklines=true,
+  frame=single,
+  backgroundcolor=\color{gray!8},
+  columns=fullflexible
+}
+
+\begin{document}
+
+\title{SecChecker: A Containerized DevSecOps Platform for SQL Injection, Static Code Vulnerability, and C/C++ Sanitizer Runtime Analysis}
+
+\author{Yash~Bhatnagar,~\IEEEmembership{Enrollment No: E23CSEU2050}%
+\thanks{Department of Computer Science and Engineering, CSET464 Project Report.}%
+\thanks{Source code repository: \protect\url{https://github.com/YOUR_USERNAME/sec-checker}}}
+
+\maketitle
+
+\begin{abstract}
+Modern web backends and systems components frequently suffer from preventable security defects such as SQL injection (CWE-89), memory corruption in C/C++ (CWE-120, CWE-134), and unsafe command invocation (CWE-78). While enterprise Static and Dynamic Application Security Testing (SAST/DAST) suites are effective, their memory footprint and configuration overhead often exceed the resource limits of student, prototype, and cloud Free Tier environments. This paper presents \textbf{SecChecker}, a lightweight, containerized DevSecOps analysis service and Continuous Integration/Continuous Deployment (CI/CD) security gate designed to run within a 1~GB RAM AWS EC2 Free Tier instance. SecChecker integrates four focused capabilities behind a unified FastAPI web interface: (1) SQL injection detection for both raw SQL payloads and embedded dynamic SQL in Python and C/C++ using \texttt{sqlparse} and pattern rules; (2) multi-engine static vulnerability scanning combining Flawfinder, Cppcheck, Bandit, and built-in C/C++ sink checks; (3) C/C++ syntax diagnostics via \texttt{gcc}/\texttt{g++} (\texttt{-fsyntax-only}); and (4) bounded runtime memory-safety verification using AddressSanitizer (ASan) and UndefinedBehaviorSanitizer (UBSan). Experimental validation demonstrates 100\% pass rate across all nine automated unit/API test cases, zero medium- or high-severity self-scan findings via Bandit, and real-time detection of heap buffer overflows and SQL injection vectors.
+\end{abstract}
+
+\begin{IEEEkeywords}
+DevSecOps, SQL Injection, Static Application Security Testing, AddressSanitizer, Docker, CI/CD, AWS Free Tier, C/C++ Security.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Software vulnerabilities introduced during rapid development frequently reach production when automated security gates are absent from the software delivery lifecycle. Among the most critical classes of defects are SQL injection (SQLi, CWE-89)~\cite{owasp_sqli,mitre_cwe}, in which untrusted user input alters query structure, and C/C++ memory safety errors (such as unbounded buffer writes via \texttt{gets()} and \texttt{strcpy()}, CWE-120)~\cite{mitre_cwe}.
+
+A practical DevSecOps workflow shifts detection left by enforcing automated checks on every commit and pull request before container images are built and deployed. However, configuring separate heavyweight scanners, compiler toolchains, and runtime sanitizers is often complex, and running heavy static analysis platforms on constrained cloud instances (such as AWS EC2 \texttt{t2.micro} / \texttt{t3.micro} with 1~GB RAM) frequently causes out-of-memory failures.
+
+To address this gap, we built \textbf{SecChecker}, a minimal, self-contained security checking platform and CI/CD pipeline with the following contributions:
+\begin{itemize}
+  \item \textbf{Dual-Mode SQLi Analyzer:} Inspects both raw SQL queries (tautologies, \texttt{UNION SELECT}, stacked statements, inline comment truncation, and time/file functions) and source-code query construction (Python f-strings, \texttt{.format()}, \texttt{\%}, concatenation, and C/C++ \texttt{sprintf}/\texttt{strcat}).
+  \item \textbf{Unified Static Vulnerability Scanner:} Combines Flawfinder~\cite{flawfinder}, Cppcheck~\cite{cppcheck}, built-in C/C++ sink rules, and Bandit~\cite{bandit_sast} for Python.
+  \item \textbf{C/C++ Syntax and Bounded Runtime Checker:} Performs compiler syntax checks and executes compiled binaries with AddressSanitizer~\cite{serebryany2012asan} and UndefinedBehaviorSanitizer under strict CPU, file-size, and timeout limits.
+  \item \textbf{Hardened Docker + GitHub Actions + AWS Free Tier Pipeline:} Packages the entire service in a slim non-root container guarded by automated testing, SAST, Trivy~\cite{trivy_scanner} image scanning, and SSH deployment.
+\end{itemize}
+
+\section{Related Work and Dataset References}
+Rule design and evaluation in SecChecker draw upon established vulnerability taxonomies and public benchmark datasets:
+
+\begin{enumerate}
+  \item \textbf{NIST SAMATE Juliet Test Suite (C/C++ 1.3):} A standardized reference corpus containing labeled good/bad test cases mapped to CWE entries, notably CWE-120 (Classic Buffer Overflow), CWE-134 (Uncontrolled Format String), and CWE-78 (OS Command Injection)~\cite{nist_juliet}. Its unsafe function patterns (\texttt{gets}, \texttt{strcpy}, \texttt{sprintf}, \texttt{printf(buf)}, \texttt{system}) inform SecChecker's C/C++ rule suite.
+  \item \textbf{OWASP Benchmark Project \& SQLi Prevention Cheat Sheet:} A curated reference suite for evaluating SAST/DAST accuracy on SQLi and command-injection paths~\cite{owasp_benchmark,owasp_sqli}. This informs the distinction between vulnerable string interpolation and safe parameterized queries (e.g., \texttt{cursor.execute(sql, params)}).
+  \item \textbf{MITRE CWE Taxonomy:} Provides canonical weakness identifiers referenced across Flawfinder and SecChecker remediation guidance~\cite{mitre_cwe}.
+\end{enumerate}
+
+Table~\ref{tab:datasets} summarizes how each dataset and standard maps to SecChecker's modules.
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Dataset and Standard References Used in SecChecker}
+\label{tab:datasets}
+\begin{tabular}{@{}p{2.3cm}p{2.9cm}p{2.6cm}@{}}
+\toprule
+\textbf{Reference} & \textbf{Weakness Scope} & \textbf{Module} \\
+\midrule
+OWASP SQLi & CWE-89 (SQL Injection) & \texttt{sql\_checker.py} \\
+OWASP Benchmark & Parameterized vs.\ dynamic SQL & \texttt{sql\_checker.py} \\
+NIST Juliet C/C++ & CWE-120, CWE-134, CWE-78 & \texttt{vuln\_checker.py} \\
+MITRE CWE & Weakness mapping & \texttt{vuln\_checker.py} \\
+ASan / UBSan & Heap/stack OOB, UB & \texttt{cpp\_runner.py} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{System Architecture and Implementation}
+SecChecker is implemented in Python~3.11 using FastAPI and Uvicorn, exposing both a single-page web dashboard (\texttt{/}) and REST API endpoints (\texttt{/health}, \texttt{/api/scan/sql}, \texttt{/api/scan/code}, and \texttt{/api/cpp/check}).
+
+\subsection{SQL Injection Analyzer (\texttt{sql\_checker.py})}
+The SQL analyzer operates in two modes:
+\begin{itemize}
+  \item \textbf{Raw SQL Mode:} Splits input using \texttt{sqlparse.split()} and inspects tokens via \texttt{sqlparse.parse()}. It flags stacked queries (multiple statements or trailing \texttt{; DROP/DELETE/ALTER/INSERT/UPDATE}), boolean tautologies (\texttt{OR '1'='1'}), \texttt{UNION SELECT} probes, comment truncation (\texttt{--}, \texttt{\#}, \texttt{/*}), and privileged/time functions (\texttt{SLEEP}, \texttt{BENCHMARK}, \texttt{XP\_CMDSHELL}, \texttt{INTO OUTFILE}).
+  \item \textbf{Code SQLi Mode:} Scans Python and C/C++ snippets for dynamic SQL construction—Python f-strings, \texttt{.format()}, \texttt{\%} interpolation, \texttt{+} concatenation, C \texttt{sprintf}/\texttt{snprintf}/\texttt{strcat} calls containing SQL verbs, and non-literal \texttt{sqlite3\_exec}/\texttt{mysql\_query} arguments—while avoiding false positives on safe parameterized tuple bindings.
+\end{itemize}
+
+\subsection{Static Vulnerability Scanner (\texttt{vuln\_checker.py})}
+Language detection automatically classifies input as \texttt{c}, \texttt{cpp}, or \texttt{python} unless explicitly specified. For C/C++, SecChecker writes the snippet to an isolated temporary directory and invokes:
+\begin{enumerate}
+  \item \textbf{Flawfinder} (\texttt{--quiet --csv}) for CWE-mapped unsafe API detection.
+  \item \textbf{Cppcheck} (\texttt{--enable=warning,performance,portability}) for static control-flow, bounds, and memory defects.
+  \item \textbf{Built-in C/C++ Sink Rules} (deduplicated by line and symbol) for critical patterns such as \texttt{gets()}, \texttt{strcpy()}, \texttt{strcat()}, \texttt{sprintf()}, non-literal \texttt{printf()}, \texttt{system()}, and unbounded \texttt{scanf("\%s")}.
+\end{enumerate}
+For Python snippets, SecChecker invokes \textbf{Bandit} (\texttt{-f json -q}) to report CWE-relevant defects such as \texttt{shell=True} subprocess execution (B602).
+
+\subsection{C/C++ Syntax and Runtime Checker (\texttt{cpp\_runner.py})}
+To bridge static analysis and dynamic execution, the C/C++ runner performs two stages:
+\begin{enumerate}
+  \item \textbf{Syntax Check:} Runs \texttt{gcc} or \texttt{g++} with \texttt{-fsyntax-only -Wall -Wextra} and parses compiler diagnostics into structured line, column, severity, and message objects.
+  \item \textbf{Sanitizer Runtime Check:} Compiles valid code with \texttt{-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer} and executes the binary in a temporary directory with a 2.5~s timeout, truncated I/O (8,000 characters), and POSIX resource caps (\texttt{RLIMIT\_CPU=2}, \texttt{RLIMIT\_CORE=0}, \texttt{RLIMIT\_FSIZE=1~MB}). Virtual address space (\texttt{RLIMIT\_AS}) is intentionally left unrestricted on the child process because AddressSanitizer maps large shadow memory regions; overall container memory is enforced by Docker (\texttt{700m}).
+\end{enumerate}
+
+\section{CI/CD Pipeline, Dockerization, and AWS Hosting}
+The repository includes a two-stage GitHub Actions workflow (\texttt{.github/workflows/ci-cd.yml}) triggered on pushes and pull requests to \texttt{main}:
+\begin{enumerate}
+  \item \textbf{Test and SAST Gate:} Installs \texttt{gcc}, \texttt{g++}, \texttt{cppcheck}, and Python dependencies, runs \texttt{pytest -v}, and runs \texttt{bandit -r app/ -ll} against SecChecker's own application code.
+  \item \textbf{Container Build, Scan, and Deploy:} Builds the \texttt{python:3.11-slim} Docker image running under a non-root user (\texttt{appuser}), scans the image with \textbf{Trivy} (failing on unfixed \texttt{HIGH}/\texttt{CRITICAL} CVEs), pushes the verified image to Docker Hub, and deploys to an AWS EC2 Free Tier (\texttt{t2.micro}/\texttt{t3.micro}) Ubuntu instance via SSH.
+\end{enumerate}
+
+To keep the deployment reliable on a 1~GB RAM Free Tier EC2 instance, the host is configured with a 2~GB swap file for occasional \texttt{g++} ASan compilation spikes, and the container is launched with least-privilege flags: \texttt{--cap-drop=ALL}, \texttt{--security-opt=no-new-privileges:true}, \texttt{--pids-limit=64}, and \texttt{--memory=700m}.
+
+\section{Experimental Results and Verification}
+Table~\ref{tab:verification} summarizes the verification checks executed against SecChecker.
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Observed Verification Results}
+\label{tab:verification}
+\begin{tabular}{@{}p{2.3cm}p{2.6cm}p{2.9cm}@{}}
+\toprule
+\textbf{Check} & \textbf{Scope} & \textbf{Observed Outcome} \\
+\midrule
+\texttt{pytest -v} & 9 unit \& API tests & 9/9 passed (2.27~s) \\
+\texttt{bandit -r app/ -ll} & 5 files (1,130 LOC) & 0 Medium/High issues \\
+\texttt{/api/cpp/check} & \texttt{std::vector} OOB & ASan \texttt{heap-buffer-overflow} \\
+Docker Build \& Run & \texttt{python:3.11-slim} & Built \& verified SQLi/ASan/SAST \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All nine test cases covering health checks, stacked/tautology/UNION SQLi payloads, safe parameterized Python queries, C buffer overflows via Flawfinder, Python subprocess injection via Bandit, C++ syntax diagnostics, and ASan runtime out-of-bounds detection passed cleanly.
+
+\section{Conclusion}
+SecChecker demonstrates that automated SQL injection inspection, multi-engine static code scanning, and sanitizer-backed C/C++ runtime verification can be unified into a single compact microservice suitable for CI/CD enforcement and AWS Free Tier hosting. Future extensions include SARIF export for GitHub Code Scanning integration and support for multi-file project archive uploads.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
